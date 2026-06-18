@@ -1,0 +1,29 @@
+// Title:        LSASS memory access (credential dumping)
+// MITRE:        T1003.001 (OS Credential Dumping: LSASS Memory)
+// Data source:  DeviceProcessEvents (MDE advanced hunting)
+// Use case:     Endpoint incident investigation. Surfaces processes opening a
+//               handle to lsass.exe with read access - classic credential
+//               dumping precursor (Mimikatz, comsvcs.dll, ProcDump, etc.).
+// Tuning:       Some EDR / DLP / backup tools legitimately read lsass. Build a
+//               baseline of expected initiating processes per device family and
+//               filter them before alerting.
+// Author:       Microsoft Security Agent Toolkit
+// License:      MIT
+
+let LookbackHours = 24h;
+DeviceProcessEvents
+| where Timestamp > ago(LookbackHours)
+| where FileName in~ ("rundll32.exe","procdump.exe","procdump64.exe","taskmgr.exe","powershell.exe","pwsh.exe","wmic.exe")
+        or ProcessCommandLine has_any ("comsvcs.dll, MiniDump", "lsass", "sekurlsa::", "Out-Minidump")
+| where ProcessCommandLine has_any ("lsass", "MiniDump", "sekurlsa") or FileName =~ "procdump64.exe"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine,
+          InitiatingProcessFileName, InitiatingProcessCommandLine,
+          InitiatingProcessAccountName, ReportId
+| join kind=leftouter (
+    DeviceEvents
+    | where ActionType == "OpenProcessApiCall"
+    | where FileName =~ "lsass.exe"
+    | project Timestamp, DeviceName, OpenProcessFile = InitiatingProcessFileName,
+              OpenProcessCmd = InitiatingProcessCommandLine
+  ) on DeviceName
+| order by Timestamp desc

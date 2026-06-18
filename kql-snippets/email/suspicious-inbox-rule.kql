@@ -1,0 +1,36 @@
+// Title:        Suspicious mailbox rule creation (BEC indicator)
+// MITRE:        T1564.008 (Hide Artifacts: Email Hiding Rules)
+// Data source:  OfficeActivity / unified audit log via Sentinel
+// Use case:     BEC investigation. Surfaces inbox rules that auto-forward,
+//               auto-delete, or move "invoice", "payroll", "wire", "phish",
+//               or "bank" emails to obscure folders - classic BEC TTPs.
+// Tuning:       Legitimate users sometimes auto-file finance mail to subfolders;
+//               filter known-good rules by IT before alerting. Whitelist the
+//               service accounts that legitimately re-route mail.
+// Author:       Microsoft Security Agent Toolkit
+// License:      MIT
+
+let LookbackHours = 48h;
+let SuspiciousKeywords = dynamic(["invoice","payroll","wire","payment","bank","ach","routing","phish","scam","spam","junk"]);
+OfficeActivity
+| where TimeGenerated > ago(LookbackHours)
+| where Operation in ("New-InboxRule","Set-InboxRule","Enable-InboxRule")
+| extend Params = parse_json(Parameters)
+| mv-apply p = Params on (
+    extend ParamName = tostring(p.Name), ParamValue = tostring(p.Value)
+  )
+| summarize
+    RuleParams = make_bag(pack(ParamName, ParamValue)),
+    Operations = make_set(Operation)
+  by UserId, RuleName = tostring(parse_json(Parameters)[0].Value), TimeGenerated, ClientIP
+| extend
+    ForwardsExternally = tobool(RuleParams.ForwardTo has "@" or RuleParams.RedirectTo has "@" or RuleParams.ForwardAsAttachmentTo has "@"),
+    DeletesMessages   = tobool(RuleParams.DeleteMessage == "True" or RuleParams.MoveToFolder has_any ("Deleted Items","RSS","Junk")),
+    HidesInArchive    = tobool(RuleParams.MoveToFolder has_any ("Archive","Notes","RSS Feeds","Conversation History")),
+    KeywordsHit       = set_intersect(
+        extract_all(@"\w+", tolower(tostring(RuleParams))),
+        SuspiciousKeywords)
+| where ForwardsExternally or DeletesMessages or HidesInArchive or array_length(KeywordsHit) > 0
+| project TimeGenerated, UserId, ClientIP, RuleName, Operations,
+          ForwardsExternally, DeletesMessages, HidesInArchive, KeywordsHit, RuleParams
+| order by TimeGenerated desc

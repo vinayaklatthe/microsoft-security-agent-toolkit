@@ -1,0 +1,40 @@
+// Title:        Impossible-travel sign-ins
+// MITRE:        T1078 (Valid Accounts), T1556 (Modify Authentication Process)
+// Data source:  SigninLogs (Entra)
+// Use case:     Identity compromise investigation. Surfaces successful sign-ins
+//               from two geographically distant countries within a short window
+//               that would require an implausible travel speed.
+// Tuning:       VPN, traveling executives, shared service accounts, and mobile
+//               carriers can produce false positives. Whitelist specific UPNs
+//               or apps if the org uses a global VPN egress.
+// Author:       Microsoft Security Agent Toolkit
+// License:      MIT
+
+let LookbackHours = 24h;
+let MinDistanceKm = 1000.0;
+let MinSpeedKmH = 800.0;
+SigninLogs
+| where TimeGenerated > ago(LookbackHours)
+| where ResultType == 0  // successful sign-in
+| extend City = tostring(LocationDetails.city),
+         Country = tostring(LocationDetails.countryOrRegion),
+         Lat = todouble(LocationDetails.geoCoordinates.latitude),
+         Lon = todouble(LocationDetails.geoCoordinates.longitude)
+| where isnotempty(Lat) and isnotempty(Lon)
+| sort by UserPrincipalName asc, TimeGenerated asc
+| extend PrevTime = prev(TimeGenerated, 1, datetime(null)),
+         PrevLat  = prev(Lat, 1, real(null)),
+         PrevLon  = prev(Lon, 1, real(null)),
+         PrevUser = prev(UserPrincipalName, 1, ""),
+         PrevCountry = prev(Country, 1, "")
+| where UserPrincipalName == PrevUser and Country != PrevCountry
+| extend HoursBetween = (todouble(datetime_diff('second', TimeGenerated, PrevTime))) / 3600.0
+| extend DistanceKm =
+    geo_distance_2points(PrevLon, PrevLat, Lon, Lat) / 1000.0
+| where DistanceKm > MinDistanceKm and HoursBetween > 0
+| extend SpeedKmH = DistanceKm / HoursBetween
+| where SpeedKmH > MinSpeedKmH
+| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress,
+          PrevCountry, Country, DistanceKm, HoursBetween, SpeedKmH,
+          ConditionalAccessStatus, RiskState, RiskLevelDuringSignIn
+| order by TimeGenerated desc

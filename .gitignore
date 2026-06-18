@@ -1,0 +1,25 @@
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+*.log
+dist/
+build/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
